@@ -1,19 +1,20 @@
 # Kitchen screen photos (optional extra)
 
 Each night at 3:07 AM this puts a fresh random set of 300 photos from the
-whole Photos library on the family page's kitchen screen, and takes down last
-night's set. Not part of the connector: the connector still makes no network
+whole Photos library and every shared album on the family page's kitchen
+screen, and takes down last night's set. Up to 100 of the 300 come from shared
+albums (yours and the ones you joined); the library fills the rest. Not part of the connector: the connector still makes no network
 connections. This script is the only piece that does, and only to the family
 page's photo entrance, with its own key.
 
 What never goes up:
 
 - Videos, screenshots, hidden photos and Recently Deleted.
-- Photos in shared albums, "Shared with You" and shared moments (other people's photos).
+- Photos sent to you in Messages ("Shared with You") and shared moments.
 - Photos that Photos tags as documents, receipts, text, paper, cards, screens
   and the like (`SKIP_LABELS`), PNG and GIF images, images under 800 px on a
   side, and the extra shots of a burst.
-- Any album you name: add its exact name to `"skip_albums"` in
+- Any album you name, shared or not: add its exact name to `"skip_albums"` in
   `~/.photos-mcp/kitchen-sync.json`, for example `"skip_albums": ["Work", "Receipts"]`.
 
 How it sends:
@@ -37,3 +38,15 @@ Setup, once, on the Mac Studio (after `git pull`):
 The Mac needs to be on and you logged in at 3:07 AM (the Keychain is locked at
 the login screen). Log: `~/Library/Logs/kitchen-sync.log`. Stop it:
 `install.sh --remove`.
+
+## Town and date
+
+Each photo on the kitchen screen gets one line in the corner, the town and the
+date it was taken, like "Leavenworth · Jun 14, 2019". Both come from the
+photo's own Photos details, on the Mac, at town level only (never a street or
+GPS); a part Photos doesn't know is left out. No description and no AI
+service: "I don't need a description of the photos. I can clearly see it."
+
+The morning brief: when the photo copy has trouble, the script tells the family
+page (the "photos" job line), so the brief can say so. A good night's line says
+how many photos came from shared albums.
