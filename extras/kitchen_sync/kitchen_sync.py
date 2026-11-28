@@ -11,16 +11,25 @@ and only to the family page's /sync/kitchen route.
 
 Which photos: Christopher chose "Whole library" (Nov 28, 2026), so each night
 it picks NIGHTLY photos at random from the whole library, preferring ones that
-weren't up the night before. It never picks videos, screenshots, hidden or
-deleted photos, photos in shared albums or "Shared with You", photos Photos
+weren't up the night before. Shared albums are a source too (his ask, Nov 28,
+2026: "add all shared albums as a source"): every shared album, his own and the
+ones he joined, gives up to SHARED_MAX of each night's photos, and the library
+fills the rest. It never picks videos, screenshots, hidden or deleted photos,
+photos sent in Messages ("Shared with You") or shared moments, photos Photos
 tags as documents, receipts, text or the like, PNG or GIF images, small images
 (saved from the web or messages), or the extra shots of a burst. Leave a whole
-album out by adding its exact name to "skip_albums" in ~/.photos-mcp/kitchen-sync.json,
-for example "skip_albums": ["Work", "Receipts"].
+album out, shared or not, by adding its exact name to "skip_albums" in
+~/.photos-mcp/kitchen-sync.json, for example "skip_albums": ["Work", "Receipts"].
 
 What it sends: a JPEG preview (longest side 2048 px) of each photo, named by
 a one-way hash of the photo's id, never its file name. The family page strips
 GPS, camera, dates and captions from every photo on arrival.
+
+The line under each photo (his ask, Nov 28, 2026: "add a date and location
+if known"): the town and date from the photo's own Photos details, on this
+Mac, like "Leavenworth · Jun 14, 2019", sent to the family page as text. No
+description ("I don't need a description of the photos. I can clearly see
+it."), so nothing here calls an AI service.
 """
 from __future__ import annotations
 
@@ -46,6 +55,7 @@ WORK_FOLDER = "Kitchen sync"   # under ~/Pictures/Claude Exports, emptied after 
 MAX_PHOTOS = 500               # the family page keeps at most this many
 NIGHTLY = 300                  # a fresh set this big each night; 300 in and 300 out
                                # stays inside Cloudflare KV's free daily limits (1,000 each)
+SHARED_MAX = 100              # at most this many of the nightly set from shared albums
 MIN_SIDE = 800                 # smaller images are usually saved from the web or a message
 # Photos' own image tags that mean "paperwork, not a memory". Matched lower case.
 SKIP_LABELS = {
@@ -158,6 +168,16 @@ class Page:
                 raise SystemExit(f"The family page refused the key (HTTP {e.code}). Ask Claude for a new one.")
             return e.code, e.read()
 
+    def post_json(self, path, obj):
+        try:
+            return self.call("POST", path, json.dumps(obj).encode(), "application/json")[0]
+        except SystemExit:
+            return 0
+
+    def status(self, job, ok, note):
+        """One line for the morning brief: did this job run, and what went wrong."""
+        return self.post_json("/status", {"job": job, "ok": bool(ok), "note": str(note)[:120]})
+
     def ids(self):
         s, b = self.call("GET")
         if s != 200:
@@ -175,8 +195,8 @@ def why_not(p, skip_uuids=frozenset()):
         return "video"
     if getattr(p, "screenshot", False) or getattr(p, "screen_recording", False):
         return "screenshot"
-    if getattr(p, "shared", False) or getattr(p, "syndicated", False) or getattr(p, "shared_moment", False):
-        return "shared with you"
+    if getattr(p, "syndicated", False) or getattr(p, "shared_moment", False):
+        return "shared with you in Messages"
     if p.uuid in skip_uuids:
         return "in an album you left out"
     if getattr(p, "burst", False) and not (getattr(p, "burst_key", False) or getattr(p, "burst_selected", False)):
@@ -195,16 +215,36 @@ def why_not(p, skip_uuids=frozenset()):
     return None
 
 
+def shared_albums(d):
+    """Every shared album, his own and the ones he joined (empty if Photos won't say)."""
+    try:
+        return list(getattr(d, "album_info_shared", None) or [])
+    except Exception:
+        return []
+
+
+def is_shared(p, shared_uuids=frozenset()) -> bool:
+    return bool(getattr(p, "shared", False)) or p.uuid in shared_uuids
+
+
 def library_pool(skip_albums=()):
-    """Every photo that may go up, plus a count of the rest by reason (counts only)."""
+    """Every photo that may go up (library and shared albums), plus a count of the rest by reason
+    (counts only), plus the set of ids that came from shared albums."""
     from photos_mcp import library as lib
     d = lib.db()
-    skip_uuids = set()
-    for a in d.album_info:
+    skip_uuids, shared_uuids, extra = set(), set(), {}
+    for a in list(d.album_info) + shared_albums(d):
         if (a.title or "") in skip_albums:
             skip_uuids.update(p.uuid for p in a.photos)
-    pool, why = [], {}
-    for p in d.photos(intrash=False):
+    for a in shared_albums(d):
+        for p in a.photos:
+            shared_uuids.add(p.uuid)
+            extra[p.uuid] = p
+    seen, pool, why = set(), [], {}
+    for p in list(d.photos(intrash=False)) + list(extra.values()):
+        if p.uuid in seen:
+            continue
+        seen.add(p.uuid)
         r = why_not(p, skip_uuids)
         if r:
             why[r] = why.get(r, 0) + 1
@@ -212,16 +252,19 @@ def library_pool(skip_albums=()):
             pool.append(p)
     if not pool:
         raise SystemExit("No photos in the library passed the filters, so nothing was changed.")
-    return pool, why
+    return pool, why, {photo_id(p.uuid) for p in pool if is_shared(p, shared_uuids)}
 
 
-def pick(pool, have, rng=random):
-    """A random order to try: photos not up last night first, then the rest."""
+def pick(pool, have, rng=random, shared=frozenset(), shared_max=SHARED_MAX):
+    """A random order to try: up to shared_max shared-album photos first, then library photos,
+    preferring photos not up last night; any shared ones past shared_max come last of the fresh."""
     fresh = [p for p in pool if photo_id(p.uuid) not in have]
     old = [p for p in pool if photo_id(p.uuid) in have]
     rng.shuffle(fresh)
     rng.shuffle(old)
-    return fresh + old
+    sh = [p for p in fresh if photo_id(p.uuid) in shared]
+    lib_ = [p for p in fresh if photo_id(p.uuid) not in shared]
+    return sh[:shared_max] + lib_ + sh[shared_max:] + old
 
 
 def preview_bytes(p):
@@ -243,28 +286,70 @@ def clean_work_folder():
     shutil.rmtree(lib.EXPORT_ROOT / WORK_FOLDER, ignore_errors=True)
 
 
+# ---------- the town and date line ----------
+
+def date_text(d) -> str:
+    """'Jun 14, 2019' (the day the photo was taken, as Photos has it)."""
+    if not d:
+        return ""
+    try:
+        return f"{d:%b} {d.day}, {d.year}"
+    except Exception:
+        return ""
+
+
+def place_line(p) -> str:
+    """'Leavenworth · Jun 14, 2019' from the photo's own Photos details: the town only (never a
+    street, a place name that might be an address, or GPS), then the date. Unknown parts are left out."""
+    town = ""
+    pl = getattr(p, "place", None)
+    names = getattr(pl, "names", None) if pl else None
+    city = getattr(names, "city", None) if names else None
+    if isinstance(city, (list, tuple)) and city and city[0]:
+        town = str(city[0])
+    town = re.sub(r"[^\w .'&-]", "", town).strip()[:34]
+    return " · ".join(x for x in (town, date_text(getattr(p, "date", None))) if x)
+
+
+def page_captions(page, tonight: dict):
+    """Send tonight's town and date lines to the family page (free, no AI)."""
+    caps = {i: {"p": line} for i, p in tonight.items() if (line := place_line(p))}
+    if caps:
+        page.post_json("/captions", {"captions": caps})
+
+
 # ---------- sync ----------
 
 def sync(check: bool) -> int:
     host, cid, secret, skip_albums = load_config()
-    pool, why = library_pool(skip_albums)
     page = Page(host, cid, secret)
+    try:
+        return _sync(page, check, skip_albums)
+    except SystemExit as e:
+        if not check:
+            page.status("photos", False, str(e))
+        raise
+
+
+def _sync(page, check, skip_albums) -> int:
+    pool, why, shared = library_pool(skip_albums)
     have = page.ids()
     n = min(NIGHTLY, MAX_PHOTOS, len(pool))
     left_off = ", ".join(f"{v} {k}" for k, v in sorted(why.items(), key=lambda kv: -kv[1])) or "none"
-    log(f"Library: {len(pool)} photos may go up; left off: {left_off}")
+    log(f"Library: {len(pool)} photos may go up ({len(shared)} from shared albums); left off: {left_off}")
     log(f"Tonight: {n} at random, replacing the {len(have)} on the kitchen screen now")
     if check:
         log("Check only: nothing sent.")
         return 0
-    keep, skipped = [], 0
+    keep, tonight, skipped = [], {}, 0
     try:
-        for p in pick(pool, have):
+        for p in pick(pool, have, shared=shared):
             if len(keep) >= n or skipped >= 3 * n:
                 break
             i = photo_id(p.uuid)
             if i in have:          # pool ran short of new photos: keep this one up
                 keep.append(i)
+                tonight[i] = p
                 continue
             data, reason = preview_bytes(p)
             if data is None:
@@ -273,6 +358,7 @@ def sync(check: bool) -> int:
             s, b = page.call("PUT", "/" + i, data, "image/jpeg")
             if s == 200:
                 keep.append(i)
+                tonight[i] = p
             else:
                 skipped += 1
                 log(f"the page refused one photo (HTTP {s})")
@@ -280,15 +366,23 @@ def sync(check: bool) -> int:
         clean_work_folder()
     if not keep:
         log("No photo could be sent tonight, so last night's stay up.")
+        page.status("photos", False, "no photo could be sent, last night's stay up")
         return 1
     gone = [i for i in have if i not in set(keep)]
     for i in gone:
         page.call("DELETE", "/" + i)
-    s, b = page.call("POST", "/done", json.dumps({"ids": keep, "skipped": skipped}).encode(), "application/json")
+    n_shared = sum(1 for i in keep if i in shared)
+    s, b = page.call("POST", "/done", json.dumps({"ids": keep, "skipped": skipped, "shared": n_shared}).encode(), "application/json")
     if s != 200:
         log(f"Couldn't save the photo list (HTTP {s}).")
+        page.status("photos", False, f"couldn't save the photo list (HTTP {s})")
         return 1
-    log(f"Done: {len(keep)} on the kitchen screen, {len(gone)} taken down, {skipped} couldn't be sent.")
+    log(f"Done: {len(keep)} on the kitchen screen ({n_shared} from shared albums), {len(gone)} taken down, {skipped} couldn't be sent.")
+    # The town and date line never undoes the photo copy: trouble here is only logged.
+    try:
+        page_captions(page, tonight)
+    except Exception as e:
+        log("Couldn't send the town and date lines:", str(e)[:120] or e.__class__.__name__)
     return 0
 
 
