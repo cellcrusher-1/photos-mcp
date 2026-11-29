@@ -223,15 +223,26 @@ def check_name(name: str, what: str) -> str:
 
 def add_to_album(photos: list, album: str, folder: str | None) -> int:
     """Add photos to an album (made if missing, inside a top-level folder if given) through
-    Photos itself. Only ever adds: nothing is removed, edited or deleted."""
+    Photos itself. Only ever adds: nothing is removed, edited or deleted. Tries osxphotos'
+    PhotosAlbum first, then photoscript directly; raises with both reasons if neither works."""
+    errors = []
     with contextlib.redirect_stdout(sys.stderr):
         try:
             from osxphotos.photosalbum import PhotosAlbum
             name = f"{folder}/{album}" if folder else album
             PhotosAlbum(name, split_folder="/" if folder else None).add_list(photos)
-        except ImportError:
+            return len(photos)
+        except Exception as e:
+            errors.append(f"osxphotos: {type(e).__name__}: {e}")
+        try:
             import photoscript
             lib = photoscript.PhotosLibrary()
-            alb = lib.make_album_folders(album, [folder]) if folder else (lib.album(album) or lib.create_album(album))
+            if folder:
+                alb = lib.make_album_folders(album, [folder])
+            else:
+                alb = lib.album(album) or lib.create_album(album)
             alb.add([photoscript.Photo(p.uuid) for p in photos])
-    return len(photos)
+            return len(photos)
+        except Exception as e:
+            errors.append(f"photoscript: {type(e).__name__}: {e}")
+    raise RuntimeError(" | ".join(x[:300] for x in errors))

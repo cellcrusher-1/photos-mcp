@@ -233,9 +233,14 @@ def add_to_album(uuids: list[str], album: str, folder: str | None = None) -> dic
             already += 1
         else:
             todo.append(p)
-    added = lib.add_to_album(todo, album, folder) if todo else 0
-    return {"album": f"{folder}/{album}" if folder else album, "added": added,
-            "already_there": already, "not_found": bad}
+    out = {"album": f"{folder}/{album}" if folder else album, "added": 0,
+           "already_there": already, "not_found": bad}
+    if todo:
+        try:
+            out["added"] = lib.add_to_album(todo, album, folder)
+        except Exception as e:  # say why, so Claude can tell Christopher instead of a bare error
+            out["error"] = str(e)[:700]
+    return out
 
 
 def check() -> int:
