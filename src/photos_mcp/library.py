@@ -181,3 +181,57 @@ def export_preview(p, folder: str, max_px: int) -> dict:
     if r.returncode != 0 or not out.exists():
         return {"uuid": p.uuid, "ok": False, "why": (r.stderr or "sips failed").strip()[:200]}
     return {"uuid": p.uuid, "ok": True, "path": str(out), "bytes": out.stat().st_size}
+
+
+# ---- Picking and albums (added for the family calendar, Nov 2026) -------------------
+
+SAFE_NAME = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9 _&'-]{0,59}")
+
+
+def quality(p) -> float:
+    """Photos' own overall quality score (about -1 to 1), or 0 when it has none."""
+    s = getattr(p, "score", None)
+    v = getattr(s, "overall", None) if s is not None else None
+    try:
+        return float(v) if v is not None else 0.0
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def skip_reason(p) -> str | None:
+    """Why a photo should never be a calendar candidate (None when it's fine)."""
+    if p.ismovie:
+        return "video"
+    if getattr(p, "screenshot", False) or (p.original_filename or "").lower().endswith(".png"):
+        return "screenshot"
+    if getattr(p, "burst", False) and not getattr(p, "burst_key", True):
+        return "burst frame"
+    return None
+
+
+def dup_key(p):
+    """Two library entries with the same file name and size are the same picture imported twice."""
+    return ((p.original_filename or "").lower(), p.width, p.height)
+
+
+def check_name(name: str, what: str) -> str:
+    name = (name or "").strip()
+    if not SAFE_NAME.fullmatch(name):
+        raise ValueError(f"{what} may only use letters, numbers, spaces, - _ & ' (max 60)")
+    return name
+
+
+def add_to_album(photos: list, album: str, folder: str | None) -> int:
+    """Add photos to an album (made if missing, inside a top-level folder if given) through
+    Photos itself. Only ever adds: nothing is removed, edited or deleted."""
+    with contextlib.redirect_stdout(sys.stderr):
+        try:
+            from osxphotos.photosalbum import PhotosAlbum
+            name = f"{folder}/{album}" if folder else album
+            PhotosAlbum(name, split_folder="/" if folder else None).add_list(photos)
+        except ImportError:
+            import photoscript
+            lib = photoscript.PhotosLibrary()
+            alb = lib.make_album_folders(album, [folder]) if folder else (lib.album(album) or lib.create_album(album))
+            alb.add([photoscript.Photo(p.uuid) for p in photos])
+    return len(photos)

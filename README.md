@@ -1,6 +1,6 @@
 # photos-mcp
 
-A small, **read-only** Apple Photos connector for Claude (desktop app and Claude Code),
+A small Apple Photos connector (read-only except **adding photos to albums**) for Claude (desktop app and Claude Code),
 built on [osxphotos](https://github.com/RhetTbull/osxphotos). Replaces the third-party
 `osxphotos-mcp`, which fetched unpinned code and could run any osxphotos command.
 
@@ -13,11 +13,15 @@ built on [osxphotos](https://github.com/RhetTbull/osxphotos). Replaces the third
 | `list_albums` | Albums with folder and count. |
 | `list_people_and_keywords` | Named people and keywords with counts. |
 | `match_to_route` | Sort located photos onto an ordered list of points (relay exchanges, trip stops): nearest segment or nearest point. |
+| `pick_photos` | Rank the best photos of named people in a date range: more of them in frame, favorites and Photos' quality score win; skips screenshots, extra burst frames, duplicate copies and near-identical shots; caps photos per day. |
+| `add_to_album` | Add up to 200 photos to an album, creating it (and a top-level folder) if needed. Add only. |
 | `export_previews` | Small JPEGs (≤2048 px) of up to 100 photos into `~/Pictures/Claude Exports/<folder>/`. |
 
 ## What it can't do (by design)
 
-- Change, delete, tag or move anything in the library.
+- Remove, delete, edit, tag or move anything in the library. The one change it can make is
+  adding photos to an album (`add_to_album`), which macOS asks you to allow the first time
+  ("Claude wants to control Photos"). Undo it by deleting the album in Photos; the photos stay.
 - Run arbitrary osxphotos commands.
 - Write anywhere except `~/Pictures/Claude Exports/`.
 - Return hidden photos or Recently Deleted.

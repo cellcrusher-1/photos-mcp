@@ -1,8 +1,10 @@
-"""Photos connector for Claude: read-only search of Apple Photos, matching photos to a
-route by location, and small JPEG previews written to ~/Pictures/Claude Exports.
+"""Photos connector for Claude: search of Apple Photos, matching photos to a route by
+location, ranking photos for a project, small JPEG previews written to
+~/Pictures/Claude Exports, and adding photos to albums.
 
-There is deliberately no tool that runs arbitrary osxphotos commands, changes the
-library, or writes anywhere else.
+The only change it can make to the library is adding photos to albums (creating the
+album and its folder if needed). There is deliberately no tool that runs arbitrary
+osxphotos commands, removes, edits or deletes anything, or writes anywhere else.
 """
 from __future__ import annotations
 
@@ -15,9 +17,11 @@ from . import geo, library as lib
 server = MCPServer(
     "photos",
     instructions=(
-        "Read-only access to Christopher's Apple Photos library on his Mac. Search returns "
-        "details (dates, places, people), not images. Use match_to_route to sort photos onto "
-        "legs or stops by location, and export_previews to write small JPEGs for a shortlist."
+        "Access to Christopher's Apple Photos library on his Mac. Search returns details "
+        "(dates, places, people), not images. Use match_to_route to sort photos onto legs or "
+        "stops by location, pick_photos to rank the best photos of chosen people in a date "
+        "range, export_previews to write small JPEGs for a shortlist, and add_to_album to put "
+        "photos in an album (add only; ask Christopher before using it)."
     ),
 )
 
@@ -159,6 +163,79 @@ def export_previews(uuids: list[str], folder: str, max_px: int = 1024) -> dict:
     ok = [r for r in results if r.get("ok")]
     return {"folder": str(lib.EXPORT_ROOT / folder), "written": len(ok),
             "bytes": sum(r["bytes"] for r in ok), "results": results}
+
+
+@server.tool()
+def pick_photos(from_date: str, to_date: str, people: list[str], count: int = 15,
+                max_per_day: int = 3, min_people: int = 1, gap_seconds: int = 90) -> dict:
+    """Rank the best photos (not videos) of the named people between two dates.
+    Score = people in the photo + 1.5 if a favorite + 2 x Photos' quality score.
+    Skips screenshots, extra burst frames and duplicate copies; keeps at most max_per_day
+    from one day and none within gap_seconds of one already picked (near-identical shots).
+    people are exact names as list_people_and_keywords shows them."""
+    want = {x.strip().lower() for x in people if x and x.strip()}
+    if not want:
+        raise ValueError("people: at least one name")
+    count = max(1, min(int(count), 100))
+    per_day = max(1, min(int(max_per_day), 50))
+    gap = max(0, int(gap_seconds))
+    skipped, best = Counter(), {}
+    for p in _filter(from_date, to_date, media_type="photo"):
+        why = lib.skip_reason(p)
+        if why:
+            skipped[why] += 1
+            continue
+        who = sorted({x for x in p.persons if x.lower() in want})
+        if len(who) < max(1, int(min_people)):
+            continue
+        score = len(who) + (1.5 if p.favorite else 0) + 2 * lib.quality(p)
+        k = lib.dup_key(p)
+        if k in best:  # same picture twice: keep the better one, or the copy that knows its place
+            skipped["duplicate"] += 1
+            old_s, old_p, _ = best[k]
+            if score < old_s or (score == old_s and (old_p.place or not p.place)):
+                continue
+        best[k] = (score, p, who)
+    ranked = sorted(best.values(), key=lambda x: x[0], reverse=True)
+    picked, days = [], Counter()
+    for score, p, who in ranked:
+        d = lib.local_naive(p.date)
+        if days[d.date()] >= per_day or any(abs((d - q).total_seconds()) < gap for _, q, _ in picked):
+            continue
+        picked.append((score, d, (p, who)))
+        days[d.date()] += 1
+        if len(picked) == count:
+            break
+    picked.sort(key=lambda x: x[1])
+    return {"candidates": len(ranked), "skipped": dict(skipped), "picked": len(picked),
+            "photos": [{"uuid": p.uuid, "date": d.isoformat(timespec="minutes"), "people": who,
+                        "place": p.place.name if p.place else None, "favorite": bool(p.favorite),
+                        "score": round(s, 2)} for s, d, (p, who) in picked]}
+
+
+@server.tool()
+def add_to_album(uuids: list[str], album: str, folder: str | None = None) -> dict:
+    """Add up to 200 photos to an album, creating it (inside a top-level folder, if given)
+    when it doesn't exist. Add only: never removes, edits or deletes. Photos already in an
+    album with that name are skipped. The first use asks macOS to let Claude control Photos."""
+    if not isinstance(uuids, list) or not (1 <= len(uuids) <= 200):
+        raise ValueError("uuids: 1 to 200 photo ids")
+    album = lib.check_name(album, "album")
+    folder = lib.check_name(folder, "folder") if folder else None
+    todo, already, bad = [], 0, []
+    for u in dict.fromkeys(uuids):
+        try:
+            p = lib.by_uuid(u)
+        except ValueError as e:
+            bad.append({"uuid": u, "why": str(e)[:120]})
+            continue
+        if album.lower() in (a.lower() for a in p.albums):
+            already += 1
+        else:
+            todo.append(p)
+    added = lib.add_to_album(todo, album, folder) if todo else 0
+    return {"album": f"{folder}/{album}" if folder else album, "added": added,
+            "already_there": already, "not_found": bad}
 
 
 def check() -> int:
