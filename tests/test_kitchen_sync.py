@@ -197,3 +197,78 @@ def test_place_line_is_town_and_date_only():
     assert ks.place_line(NS(date=d, place=NS(names=NS(city=["<b>Town</b>"]), name=""))) == "bTownb · Jul 4, 2019"
     long = ks.place_line(NS(date=dt.datetime(2019, 9, 30), place=NS(names=NS(city=["Llanfairpwllgwyngyllgogerychwyrndrobwll"]), name="")))
     assert len(long) <= 50 and long.endswith("Sep 30, 2019")
+
+
+def test_keepers_go_up_first_and_add_fills_the_album(monkeypatch):
+    from photos_mcp import library as lib
+    photos = [ph(f"P{i}") for i in range(10)] + [ph("K1", day=2), ph("K2", day=3, width=500, height=400), ph("GONE", day=4)]
+    album = NS(title=ks.KEEPERS_ALBUM, photos=[photos[10], photos[12]])
+    added = []
+    monkeypatch.setattr(ks, "NIGHTLY", 3)
+    have = {ks.photo_id("K1"), ks.photo_id("P0")}
+    calls = _fake(monkeypatch, photos, have)
+    monkeypatch.setattr(lib, "db", lambda: NS(album_info=[album], photos=lambda intrash=False: photos))
+    monkeypatch.setattr(lib, "add_to_album", lambda ps, name, folder: added.append((name, [p.uuid for p in ps])) or len(ps))
+    real = ks.Page
+    class P(real):
+        def ids(self):
+            self.kept_ids = {ks.photo_id("K2")}           # Add on the kitchen (a small image is fine for a keeper)
+            self.removed_ids = {ks.photo_id("GONE")}       # removed on the kitchen: stays off even in the album
+            return set(have)
+    monkeypatch.setattr(ks, "Page", P)
+    assert ks.sync(check=False) == 0
+    assert added == [(ks.KEEPERS_ALBUM, ["K2"])]
+    puts = [c[1][1:] for c in calls if c[0] == "PUT"]
+    done = json.loads(calls[-1][2])
+    k1, k2 = ks.photo_id("K1"), ks.photo_id("K2")
+    assert puts[0] == k2 and k1 not in puts                # K1 is up already: not sent again
+    assert set(done["ids"][:2]) == {k1, k2} and set(done["keepers"]) == {k1, k2}
+    assert done["added"] == [k2]
+    assert len(done["ids"]) == 5 and ks.photo_id("GONE") not in done["ids"]
+
+def test_keepers_take_turns_and_the_rest_of_the_album_stays_out_of_the_random_set(monkeypatch):
+    from photos_mcp import library as lib
+    keep = [ph(f"K{i:02}") for i in range(10)]
+    lib_ = [ph(f"L{i}") for i in range(10)]
+    monkeypatch.setattr(ks, "NIGHTLY", 4)
+    monkeypatch.setattr(ks, "KEPT_NIGHTLY", 3)
+    have = {ks.photo_id(f"K0{i}") for i in range(3)}       # last night's keepers
+    calls = _fake(monkeypatch, keep + lib_, have)
+    monkeypatch.setattr(lib, "db", lambda: NS(album_info=[NS(title=ks.KEEPERS_ALBUM, photos=keep)], photos=lambda intrash=False: keep + lib_))
+    assert ks.sync(check=False) == 0
+    done = json.loads(calls[-1][2])
+    tonight_k = set(done["keepers"])
+    assert len(tonight_k) == 3 and not (tonight_k & have)  # a fresh three from the album
+    rest = [i for i in done["ids"] if i not in tonight_k]
+    assert len(rest) == 4 and all(i in {ks.photo_id(p.uuid) for p in lib_} for i in rest)
+
+def test_pick_keepers_puts_waiting_adds_first_then_ones_not_up():
+    ps = [ph(f"K{i}") for i in range(6)]
+    have = {ks.photo_id("K0"), ks.photo_id("K1"), ks.photo_id("K2")}
+    out = ks.pick_keepers(ps, have, {ks.photo_id("K1")}, random.Random(1), 3)
+    assert out[0].uuid == "K1" and {p.uuid for p in out[1:]} <= {"K3", "K4", "K5"}
+
+def test_keepers_check_adds_nothing_and_album_trouble_never_stops_the_night(monkeypatch):
+    from photos_mcp import library as lib
+    photos = [ph("A"), ph("K")]
+    calls = _fake(monkeypatch, photos, set())
+    def boom(*a): raise RuntimeError("Photos said no")
+    monkeypatch.setattr(lib, "add_to_album", boom)
+    real = ks.Page
+    class P(real):
+        def ids(self):
+            self.kept_ids = {ks.photo_id("K")}
+            return set()
+    monkeypatch.setattr(ks, "Page", P)
+    assert ks.sync(check=True) == 0 and calls == []
+    assert ks.sync(check=False) == 0
+    done = json.loads(calls[-1][2])
+    assert done["ids"][0] == ks.photo_id("K") and len(done["ids"]) == 2 and done["added"] == []
+    assert any(p[0] == "/status" and "couldn't add 1" in p[1]["note"] for p in _fake.posts)
+
+def test_keepers_skip_hidden_and_videos(monkeypatch):
+    from photos_mcp import library as lib
+    ps = [ph(f"K{i:03}") for i in range(5)] + [ph("H", hidden=True), ph("V", ismovie=True)]
+    monkeypatch.setattr(lib, "db", lambda: NS(album_info=[NS(title=ks.KEEPERS_ALBUM, photos=ps)], photos=lambda intrash=False: ps))
+    out, added, note = ks.keepers()
+    assert len(out) == 5 and note == "" and added == set()

@@ -50,3 +50,12 @@ service: "I don't need a description of the photos. I can clearly see it."
 The morning brief: when the photo copy has trouble, the script tells the family
 page (the "photos" job line), so the brief can say so. A good night's line says
 how many photos came from shared albums.
+
+## Keepers
+
+The Photos album **Kitchen keepers** holds the photos that always come back.
+Each night 200 of them go up, ones that weren't up the night before first, so
+the whole album comes round in turn; the fresh random set of 300 fills the
+rest. Add on the kitchen slideshow puts a photo in the album that night (add
+only) and it goes up that night. To take a keeper off for good, take it out
+of the album and tap Remove on the kitchen (Remove always wins).
