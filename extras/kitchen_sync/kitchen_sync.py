@@ -33,12 +33,13 @@ it."), so nothing here calls an AI service.
 
 Keepers (his ask, Dec 12, 2026: "add a button as add so the current photo can
 be added to the persistent album", and "I also want new photos to download as
-well nightly"): every photo in the Photos album "Kitchen keepers" goes up every
-night and stays up, before the fresh random set. Add on the kitchen slideshow
+well nightly"; his pick "1": all the Nixplay frame's photos in the album, 200 up
+each night in turn): KEPT_NIGHTLY photos from the Photos album "Kitchen keepers"
+go up each night before the fresh random set, ones that weren't up last night
+first, so the whole album comes round in turn. Add on the kitchen slideshow
 marks a photo as a keeper on the family page; each night this script puts those
-photos in "Kitchen keepers" too (add only, it never takes one out), so the
-album is the one list to change by hand. At most KEPT_MAX keepers go up; the
-fresh set fills the rest of the 500.
+photos in "Kitchen keepers" (add only, it never takes one out) and sends them
+that night. The album is the one list to change by hand.
 """
 from __future__ import annotations
 
@@ -65,7 +66,7 @@ MAX_PHOTOS = 500               # the family page keeps at most this many
 NIGHTLY = 300                  # a fresh set this big each night; 300 in and 300 out
                                # stays inside Cloudflare KV's free daily limits (1,000 each)
 KEEPERS_ALBUM = "Kitchen keepers"  # every photo in it goes up every night
-KEPT_MAX = 200                 # at most this many keepers; the fresh set fills the rest of MAX_PHOTOS
+KEPT_NIGHTLY = 200             # this many of the keepers album go up each night, in turn
 SHARED_MAX = 100              # at most this many of the nightly set from shared albums
 MIN_SIDE = 800                 # smaller images are usually saved from the web or a message
 # Photos' own image tags that mean "paperwork, not a memory". Matched lower case.
@@ -287,9 +288,9 @@ def keeper_ok(p) -> bool:
 
 
 def keepers(kept_ids=frozenset(), check=False):
-    """The keepers, in a steady order (oldest first): photos in KEEPERS_ALBUM plus photos marked
-    with Add on the kitchen. Ones marked with Add but not yet in the album are added to it (unless
-    check). Returns (photos, note): note says what went wrong adding, or ''."""
+    """Every keeper: photos in KEEPERS_ALBUM plus photos marked with Add on the kitchen. Ones marked
+    with Add but not yet in the album are added to it (unless check). Returns (photos, added, note):
+    added is the family-page ids of Adds now in the album, note says what went wrong adding, or ''."""
     from photos_mcp import library as lib
     d = lib.db()
     found, note = {}, ""
@@ -304,16 +305,24 @@ def keepers(kept_ids=frozenset(), check=False):
             if photo_id(p.uuid) in want and p.uuid not in found:
                 found[p.uuid] = p
     new = [p for u, p in found.items() if u not in in_album and keeper_ok(p)]
+    added = {photo_id(u) for u in in_album} & set(kept_ids)
     if new and not check:
         try:
             lib.add_to_album(new, KEEPERS_ALBUM, None)
+            added |= {photo_id(p.uuid) for p in new}
             log(f"Added {len(new)} to the \"{KEEPERS_ALBUM}\" album from the kitchen's Add button")
         except Exception as e:  # never stops the night's photos
             note = f"couldn't add {len(new)} to {KEEPERS_ALBUM}: {str(e)[:80]}"
             log(note)
-    out = sorted((p for p in found.values() if keeper_ok(p)),
-                 key=lambda p: (str(getattr(p, "date", "") or ""), p.uuid))
-    return out[:KEPT_MAX], note
+    return [p for p in found.values() if keeper_ok(p)], added, note
+
+
+def pick_keepers(keep_ps, have, kept_ids=frozenset(), rng=random, n=KEPT_NIGHTLY):
+    """Tonight's keepers: Adds waiting first, then ones that weren't up last night, then the rest, at random."""
+    ps = list(keep_ps)
+    rng.shuffle(ps)
+    rank = lambda p: 0 if photo_id(p.uuid) in kept_ids else (1 if photo_id(p.uuid) not in have else 2)
+    return sorted(ps, key=rank)[:n]
 
 
 def preview_bytes(p):
@@ -383,15 +392,19 @@ def sync(check: bool) -> int:
 def _sync(page, check, skip_albums) -> int:
     pool, why, shared = library_pool(skip_albums)
     have = page.ids()
-    keep_ps, keep_note = keepers(getattr(page, "kept_ids", set()), check)
+    kept_ids = getattr(page, "kept_ids", set())
+    all_keep, added, keep_note = keepers(kept_ids, check)
     gone_ids = getattr(page, "removed_ids", set())
-    keep_ps = [p for p in keep_ps if photo_id(p.uuid) not in gone_ids]
+    all_keep = [p for p in all_keep if photo_id(p.uuid) not in gone_ids]
+    keep_ps = pick_keepers(all_keep, have, kept_ids, n=KEPT_NIGHTLY)
     keep_ids = {photo_id(p.uuid) for p in keep_ps}
-    pool = [p for p in pool if photo_id(p.uuid) not in keep_ids and photo_id(p.uuid) not in gone_ids]
+    album_ids = {photo_id(p.uuid) for p in all_keep}
+    # The rest of the album waits its turn: never in tonight's random set.
+    pool = [p for p in pool if photo_id(p.uuid) not in album_ids and photo_id(p.uuid) not in gone_ids]
     n = min(NIGHTLY, MAX_PHOTOS - len(keep_ps), len(pool))
     left_off = ", ".join(f"{v} {k}" for k, v in sorted(why.items(), key=lambda kv: -kv[1])) or "none"
     log(f"Library: {len(pool)} photos may go up ({len(shared)} from shared albums); left off: {left_off}")
-    log(f"Tonight: {len(keep_ps)} keepers, then {n} at random, replacing the {len(have)} on the kitchen screen now")
+    log(f"Tonight: {len(keep_ps)} of {len(all_keep)} keepers, then {n} at random, replacing the {len(have)} on the kitchen screen now")
     if check:
         log("Check only: nothing sent.")
         return 0
@@ -441,7 +454,8 @@ def _sync(page, check, skip_albums) -> int:
     for i in gone:
         page.call("DELETE", "/" + i)
     n_shared = sum(1 for i in keep if i in shared)
-    s, b = page.call("POST", "/done", json.dumps({"ids": keep, "skipped": skipped, "shared": n_shared}).encode(), "application/json")
+    s, b = page.call("POST", "/done", json.dumps({"ids": keep, "skipped": skipped, "shared": n_shared,
+                                                 "keepers": [i for i in keep if i in keep_ids], "added": sorted(added)}).encode(), "application/json")
     if s != 200:
         log(f"Couldn't save the photo list (HTTP {s}).")
         page.status("photos", False, f"couldn't save the photo list (HTTP {s})")

@@ -53,8 +53,9 @@ how many photos came from shared albums.
 
 ## Keepers
 
-Every photo in the Photos album **Kitchen keepers** goes up every night and
-stays up (at most 200), before the fresh random set fills the rest of the 500.
-Add on the kitchen slideshow marks a photo as a keeper; the next night this
-script puts it in that album (add only). To take a keeper off for good, take
-it out of the album and tap Remove on the kitchen (Remove always wins).
+The Photos album **Kitchen keepers** holds the photos that always come back.
+Each night 200 of them go up, ones that weren't up the night before first, so
+the whole album comes round in turn; the fresh random set of 300 fills the
+rest. Add on the kitchen slideshow puts a photo in the album that night (add
+only) and it goes up that night. To take a keeper off for good, take it out
+of the album and tap Remove on the kitchen (Remove always wins).
