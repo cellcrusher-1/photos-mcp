@@ -59,3 +59,8 @@ the whole album comes round in turn; the fresh random set of 300 fills the
 rest. Add on the kitchen slideshow puts a photo in the album that night (add
 only) and it goes up that night. To take a keeper off for good, take it out
 of the album and tap Remove on the kitchen (Remove always wins).
+
+A **shared** album named Kitchen keepers counts too, so Jill (or anyone it's
+shared with) can add keepers from a phone: Share > Add to Shared Album >
+Kitchen keepers. Its photos rotate with the rest; they don't count toward the
+100-a-night cap on shared photos.

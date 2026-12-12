@@ -272,3 +272,17 @@ def test_keepers_skip_hidden_and_videos(monkeypatch):
     monkeypatch.setattr(lib, "db", lambda: NS(album_info=[NS(title=ks.KEEPERS_ALBUM, photos=ps)], photos=lambda intrash=False: ps))
     out, added, note = ks.keepers()
     assert len(out) == 5 and note == "" and added == set()
+
+
+def test_a_shared_kitchen_keepers_album_counts_as_keepers(monkeypatch):
+    """Jill adds from her phone to a shared album named Kitchen keepers (Dec 12, 2026)."""
+    from photos_mcp import library as lib
+    mine, hers, other = ph("M1"), ph("J1", shared=True), ph("C1", shared=True)
+    added = []
+    monkeypatch.setattr(lib, "add_to_album", lambda ps, *a: added.extend(ps), raising=False)
+    monkeypatch.setattr(lib, "db", lambda: NS(
+        album_info=[NS(title=ks.KEEPERS_ALBUM, photos=[mine])], photos=lambda intrash=False: [mine],
+        album_info_shared=[NS(title=ks.KEEPERS_ALBUM, photos=[hers]), NS(title="Cousins", photos=[other])]))
+    ps, got, note = ks.keepers({ks.photo_id("J1")})
+    assert {p.uuid for p in ps} == {"M1", "J1"}          # the cousins album stays random-only
+    assert got == {ks.photo_id("J1")} and not added and note == ""   # Add on a shared keeper: already in, nothing to add

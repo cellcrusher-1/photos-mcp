@@ -288,13 +288,14 @@ def keeper_ok(p) -> bool:
 
 
 def keepers(kept_ids=frozenset(), check=False):
-    """Every keeper: photos in KEEPERS_ALBUM plus photos marked with Add on the kitchen. Ones marked
+    """Every keeper: photos in KEEPERS_ALBUM (his own album and any shared album with that name) plus photos marked with Add on the kitchen. Ones marked
     with Add but not yet in the album are added to it (unless check). Returns (photos, added, note):
     added is the family-page ids of Adds now in the album, note says what went wrong adding, or ''."""
     from photos_mcp import library as lib
     d = lib.db()
     found, note = {}, ""
-    for a in list(d.album_info):
+    # His own album, plus a shared album of the same name so Jill can add from her phone (Dec 12, 2026).
+    for a in list(d.album_info) + shared_albums(d):
         if (a.title or "") == KEEPERS_ALBUM:
             for p in a.photos:
                 found[p.uuid] = p
