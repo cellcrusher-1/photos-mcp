@@ -30,6 +30,15 @@ if known"): the town and date from the photo's own Photos details, on this
 Mac, like "Leavenworth · Jun 14, 2019", sent to the family page as text. No
 description ("I don't need a description of the photos. I can clearly see
 it."), so nothing here calls an AI service.
+
+Keepers (his ask, Dec 12, 2026: "add a button as add so the current photo can
+be added to the persistent album", and "I also want new photos to download as
+well nightly"): every photo in the Photos album "Kitchen keepers" goes up every
+night and stays up, before the fresh random set. Add on the kitchen slideshow
+marks a photo as a keeper on the family page; each night this script puts those
+photos in "Kitchen keepers" too (add only, it never takes one out), so the
+album is the one list to change by hand. At most KEPT_MAX keepers go up; the
+fresh set fills the rest of the 500.
 """
 from __future__ import annotations
 
@@ -55,6 +64,8 @@ WORK_FOLDER = "Kitchen sync"   # under ~/Pictures/Claude Exports, emptied after 
 MAX_PHOTOS = 500               # the family page keeps at most this many
 NIGHTLY = 300                  # a fresh set this big each night; 300 in and 300 out
                                # stays inside Cloudflare KV's free daily limits (1,000 each)
+KEEPERS_ALBUM = "Kitchen keepers"  # every photo in it goes up every night
+KEPT_MAX = 200                 # at most this many keepers; the fresh set fills the rest of MAX_PHOTOS
 SHARED_MAX = 100              # at most this many of the nightly set from shared albums
 MIN_SIDE = 800                 # smaller images are usually saved from the web or a message
 # Photos' own image tags that mean "paperwork, not a memory". Matched lower case.
@@ -182,7 +193,10 @@ class Page:
         s, b = self.call("GET")
         if s != 200:
             raise SystemExit(f"Couldn't read the photo list (HTTP {s}).")
-        return {i for i in json.loads(b).get("ids", []) if ID_RE.fullmatch(i)}
+        d = json.loads(b)
+        self.kept_ids = {i for i in d.get("kept", []) if ID_RE.fullmatch(i)}   # Add on the kitchen
+        self.removed_ids = {i for i in d.get("removed", []) if ID_RE.fullmatch(i)}  # Remove wins
+        return {i for i in d.get("ids", []) if ID_RE.fullmatch(i)}
 
 
 # ---------- which photos may go up ----------
@@ -267,6 +281,41 @@ def pick(pool, have, rng=random, shared=frozenset(), shared_max=SHARED_MAX):
     return sh[:shared_max] + lib_ + sh[shared_max:] + old
 
 
+def keeper_ok(p) -> bool:
+    """A hand-picked keeper skips the random set's filters, but never a hidden or deleted photo or a video."""
+    return not (p.intrash or p.hidden or p.ismovie or not getattr(p, "isphoto", True))
+
+
+def keepers(kept_ids=frozenset(), check=False):
+    """The keepers, in a steady order (oldest first): photos in KEEPERS_ALBUM plus photos marked
+    with Add on the kitchen. Ones marked with Add but not yet in the album are added to it (unless
+    check). Returns (photos, note): note says what went wrong adding, or ''."""
+    from photos_mcp import library as lib
+    d = lib.db()
+    found, note = {}, ""
+    for a in list(d.album_info):
+        if (a.title or "") == KEEPERS_ALBUM:
+            for p in a.photos:
+                found[p.uuid] = p
+    in_album = set(found)
+    if kept_ids:
+        want = set(kept_ids)
+        for p in list(d.photos(intrash=False)) + [x for a in shared_albums(d) for x in a.photos]:
+            if photo_id(p.uuid) in want and p.uuid not in found:
+                found[p.uuid] = p
+    new = [p for u, p in found.items() if u not in in_album and keeper_ok(p)]
+    if new and not check:
+        try:
+            lib.add_to_album(new, KEEPERS_ALBUM, None)
+            log(f"Added {len(new)} to the \"{KEEPERS_ALBUM}\" album from the kitchen's Add button")
+        except Exception as e:  # never stops the night's photos
+            note = f"couldn't add {len(new)} to {KEEPERS_ALBUM}: {str(e)[:80]}"
+            log(note)
+    out = sorted((p for p in found.values() if keeper_ok(p)),
+                 key=lambda p: (str(getattr(p, "date", "") or ""), p.uuid))
+    return out[:KEPT_MAX], note
+
+
 def preview_bytes(p):
     from photos_mcp import library as lib
     for px in SIZES:
@@ -334,15 +383,35 @@ def sync(check: bool) -> int:
 def _sync(page, check, skip_albums) -> int:
     pool, why, shared = library_pool(skip_albums)
     have = page.ids()
-    n = min(NIGHTLY, MAX_PHOTOS, len(pool))
+    keep_ps, keep_note = keepers(getattr(page, "kept_ids", set()), check)
+    gone_ids = getattr(page, "removed_ids", set())
+    keep_ps = [p for p in keep_ps if photo_id(p.uuid) not in gone_ids]
+    keep_ids = {photo_id(p.uuid) for p in keep_ps}
+    pool = [p for p in pool if photo_id(p.uuid) not in keep_ids and photo_id(p.uuid) not in gone_ids]
+    n = min(NIGHTLY, MAX_PHOTOS - len(keep_ps), len(pool))
     left_off = ", ".join(f"{v} {k}" for k, v in sorted(why.items(), key=lambda kv: -kv[1])) or "none"
     log(f"Library: {len(pool)} photos may go up ({len(shared)} from shared albums); left off: {left_off}")
-    log(f"Tonight: {n} at random, replacing the {len(have)} on the kitchen screen now")
+    log(f"Tonight: {len(keep_ps)} keepers, then {n} at random, replacing the {len(have)} on the kitchen screen now")
     if check:
         log("Check only: nothing sent.")
         return 0
     keep, tonight, skipped = [], {}, 0
     try:
+        for p in keep_ps:          # keepers first, every night; one that's up already isn't sent again
+            i = photo_id(p.uuid)
+            if i in have:
+                keep.append(i); tonight[i] = p
+                continue
+            data, reason = preview_bytes(p)
+            if data is None:
+                skipped += 1
+                continue
+            s, b = page.call("PUT", "/" + i, data, "image/jpeg")
+            if s == 200:
+                keep.append(i); tonight[i] = p
+            else:              # 410: removed from the kitchen, so it stays off
+                skipped += 1
+        n += len(keep)
         for p in pick(pool, have, shared=shared):
             if len(keep) >= n or skipped >= 3 * n:
                 break
@@ -377,7 +446,10 @@ def _sync(page, check, skip_albums) -> int:
         log(f"Couldn't save the photo list (HTTP {s}).")
         page.status("photos", False, f"couldn't save the photo list (HTTP {s})")
         return 1
-    log(f"Done: {len(keep)} on the kitchen screen ({n_shared} from shared albums), {len(gone)} taken down, {skipped} couldn't be sent.")
+    n_kept = sum(1 for i in keep if i in keep_ids)
+    log(f"Done: {len(keep)} on the kitchen screen ({n_kept} keepers, {n_shared} from shared albums), {len(gone)} taken down, {skipped} couldn't be sent.")
+    if keep_note:
+        page.status("photos", True, f"{len(keep)} photos up; {keep_note}")
     # The town and date line never undoes the photo copy: trouble here is only logged.
     try:
         page_captions(page, tonight)
