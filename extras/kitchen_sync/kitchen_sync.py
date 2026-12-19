@@ -140,7 +140,9 @@ def load_config():
                         "-a", KEYCHAIN_ACCOUNT, "-s", KEYCHAIN_SERVICE, "-w"],
                        capture_output=True, text=True)
     if r.returncode != 0:
-        raise SystemExit("The key isn't in the Keychain (or the Keychain is locked). Run --setup again.")
+        raise SystemExit("The key isn't in the Keychain (or the Keychain is locked). If the Mac's password "
+                         "was just reset, macOS may have started a new, empty Keychain: copy the key back "
+                         "from ~/Library/Keychains/login_renamed_*.keychain-db, or run --setup again.")
     skip = [a for a in c.get("skip_albums", []) if isinstance(a, str) and a.strip()]
     return c["host"], c["client_id"], r.stdout.strip(), skip
 
@@ -379,9 +381,36 @@ def page_captions(page, tonight: dict):
 
 # ---------- sync ----------
 
+def keychain_missing(services, has=None) -> list[str]:
+    """Which of these saved Keychain items can't be found. Looks up names
+    only (no -w), so no secret is read. A Mac password reset can leave macOS
+    with a new, empty Keychain (Dec 19, 2026); this is the early warning."""
+    if has is None:
+        def has(svc):
+            return subprocess.run(["/usr/bin/security", "find-generic-password", "-s", svc],
+                                  capture_output=True).returncode == 0
+    return [s for s in services if not has(s)]
+
+
+def keychain_report(page, check, services):
+    names = [KEYCHAIN_SERVICE] + [s for s in services if isinstance(s, str) and s.strip() and s != KEYCHAIN_SERVICE]
+    gone = keychain_missing(names)
+    ok = not gone
+    note = f"{len(names)} saved keys there" if ok else "missing: " + ", ".join(gone)
+    if gone and any(pathlib.Path.home().glob("Library/Keychains/login_renamed_*.keychain-db")):
+        note += " (an older Keychain is set aside; copy them back from it)"
+    log("Keychain: " + note)
+    if not check:
+        page.status("keychain", ok, note)
+
+
 def sync(check: bool) -> int:
     host, cid, secret, skip_albums = load_config()
     page = Page(host, cid, secret)
+    try:
+        keychain_report(page, check, json.loads(CONFIG.read_text()).get("keychain_check", []))
+    except Exception as e:  # never let the warning stop the photos
+        log(f"Keychain check failed: {e}")
     try:
         return _sync(page, check, skip_albums)
     except SystemExit as e:

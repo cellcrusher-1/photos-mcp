@@ -111,6 +111,7 @@ def _fake(monkeypatch, photos, have, preview=lambda p: (b"\xff\xd8jpeg", None)):
     monkeypatch.setattr(ks, "load_config", lambda: ("base.example.dev", "cid", "s" * 20, []))
     monkeypatch.setattr(ks, "preview_bytes", preview)
     monkeypatch.setattr(ks, "clean_work_folder", lambda: None)
+    monkeypatch.setattr(ks, "keychain_report", lambda *a: None)  # tested on its own
     calls, posts = [], []
     class FakePage:
         def __init__(self, *a): pass
@@ -286,3 +287,21 @@ def test_a_shared_kitchen_keepers_album_counts_as_keepers(monkeypatch):
     ps, got, note = ks.keepers({ks.photo_id("J1")})
     assert {p.uuid for p in ps} == {"M1", "J1"}          # the cousins album stays random-only
     assert got == {ks.photo_id("J1")} and not added and note == ""   # Add on a shared keeper: already in, nothing to add
+
+
+def test_keychain_check_names_whats_missing_and_reports_it():
+    assert ks.keychain_missing(["a", "b", "c"], has=lambda s: s != "b") == ["b"]
+    sent = []
+    page = NS(status=lambda job, ok, note: sent.append((job, ok, note)))
+    orig = ks.keychain_missing
+    try:
+        ks.keychain_missing = lambda names: [n for n in names if n == "gmail-app-password"]
+        ks.keychain_report(page, False, ["gmail-app-password", "", ks.KEYCHAIN_SERVICE])
+        assert sent[-1][:2] == ("keychain", False) and sent[-1][2].startswith("missing: gmail-app-password")
+        ks.keychain_missing = lambda names: []
+        ks.keychain_report(page, False, ["x"])
+        assert sent[-1] == ("keychain", True, "2 saved keys there")
+        ks.keychain_report(page, True, ["x"])
+        assert len(sent) == 2, "a --check run reports nothing"
+    finally:
+        ks.keychain_missing = orig
